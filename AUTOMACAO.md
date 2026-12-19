@@ -2,8 +2,8 @@
 
 ## Opção 1 — Atalho manual (recomendado no começo)
 
-Dê dois cliques em `iniciar_robo.bat` → inicia o WIN em dry-run.
-Variações no prompt: `iniciar_robo.bat WDO` ou `iniciar_robo.bat WIN demo`.
+No terminal, use `iniciar_robo.bat WIN CONTRATO`. Substitua CONTRATO pelo ticker vigente completo.
+Variações no prompt: `iniciar_robo.bat WDO CONTRATO` ou `iniciar_robo.bat WIN CONTRATO demo`.
 
 No começo, iniciar manualmente é uma FEATURE: você olha o MT5, confere que
 está logado na demo, e só então liga o robô. Automatize a partida só depois
@@ -16,7 +16,7 @@ de semanas de rotina estável.
 3. Disparador: Diariamente, 08:55 (o robô só age a partir das 09:00).
 4. Ação: Iniciar um programa → Programa:
    `C:\Users\aoc\OneDrive\Documents\Projetos\trader\robo-minicontratos\iniciar_robo.bat`
-   Argumentos: `WIN demo` (quando estiver na fase demo).
+   Argumentos: `WIN CONTRATO demo` (quando estiver na fase demo).
 5. Em Condições, desmarque "Iniciar somente se o computador estiver ocioso".
 6. IMPORTANTE: o terminal MT5 precisa estar aberto e logado. Coloque o MT5
    também na inicialização do Windows, ou agende-o 5 min antes.
@@ -28,7 +28,7 @@ de semanas de rotina estável.
 - Abra a PASTA `robo-minicontratos` no VS Code (Arquivo → Abrir Pasta).
 - Ele vai sugerir as extensões recomendadas — aceite instalar.
 - Aba "Executar e Depurar" (Ctrl+Shift+D): escolha a configuração no menu
-  (ex.: "Executor WIN — DRY-RUN") e aperte F5. Sem digitar comando nenhum.
+  (ex.: "Executor WIN — DRY-RUN") e aperte F5. Informe o contrato quando solicitado.
 - Terminal → Executar Tarefa → "Ver log do executor (ao vivo)" abre o log
   rolando em tempo real enquanto o robô roda.
 - As fontes já estão configuradas maiores (settings.json); ajuste com

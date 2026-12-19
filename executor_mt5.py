@@ -1,255 +1,219 @@
-"""Executor MT5 — roda a estratégia ORB ao vivo via MetaTrader 5, EM SIMULAÇÃO.
-
-TRAVA DE SEGURANÇA: este executor SÓ opera em CONTA DEMO. Se a conta logada
-no terminal MT5 for real, ele se recusa a rodar. A liberação para conta real
-é uma decisão futura, consciente, tomada só após validação completa
-(backtest real aprovado + meses de simulador) — e exigirá editar
-PERMITIR_CONTA_REAL neste arquivo, de propósito.
-
-Requisitos (Windows):
-    pip install MetaTrader5 pandas
-    Terminal MT5 da corretora instalado e logado numa CONTA DEMO.
-
-Uso:
-    python executor_mt5.py --ativo WIN
-    python executor_mt5.py --ativo WDO --dry-run   # nem na demo envia: só loga
-
-O que ele faz durante o pregão:
-  09:00–09:15  observa e constrói o range de abertura (barras M1)
-  09:15–12:00  posiciona ordens stop de rompimento (compra acima / venda abaixo)
-               com SL/TP anexados; máx. 2 trades no dia; filtro de range
-  12:00        cancela ordens pendentes não executadas
-  17:30        zera qualquer posição aberta a mercado (day trade)
-  sempre       circuit breaker: perda diária ≥ limite → cancela tudo e para
-"""
-from __future__ import annotations
-
+"""ORB somente em DEMO. Observação por padrão. Nunca opera ações."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import logging
-import sys
-import time as time_mod
-from datetime import datetime, time, timedelta
-
-try:
-    import MetaTrader5 as mt5
-except ImportError:
-    print("Instale no Windows: pip install MetaTrader5")
-    sys.exit(1)
+import math
+from pathlib import Path
+import re
+import sqlite3
+import time
+from zoneinfo import ZoneInfo
 
 import pandas as pd
-
 from robo.contratos import CONTRATOS
-from robo.estrategia import DEFAULTS
+from robo.estrategia import DEFAULTS, faixa, permite
+from robo.risco import GestorRisco, ParametrosRisco
 
-# ============================== CONFIG =====================================
-PERMITIR_CONTA_REAL = False   # NÃO mude sem validação completa. Você foi avisado.
-RISCO_POR_TRADE_PCT = 1.0
-PERDA_MAXIMA_DIA_PCT = 3.0
-MAX_CONTRATOS = 5
-MAGIC = 20260812              # id das ordens deste robô
-INTERVALO_LOOP_S = 5
-# ===========================================================================
-
-log = logging.getLogger("robo")
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s",
-    handlers=[logging.StreamHandler(),
-              logging.FileHandler("executor_mt5.log", encoding="utf-8")],
-)
+MAGIC = 20260812
+BR = ZoneInfo("America/Sao_Paulo")
+UTC = timezone.utc
+log = logging.getLogger("demo")
 
 
-def acha_simbolo(prefixo: str) -> str:
-    """Encontra o contrato vigente (ex.: WINQ26 / WDOU26 ou WIN$N contínuo)."""
-    todos = [s.name for s in mt5.symbols_get() or []]
-    candidatos = [s for s in todos if s.upper().startswith(prefixo.upper())
-                  and "$" not in s and len(s) <= 8]
-    if not candidatos:
-        candidatos = [s for s in todos if s.upper().startswith(prefixo.upper())]
-    if not candidatos:
-        raise RuntimeError(f"Nenhum símbolo {prefixo}* no Market Watch. "
-                           "Adicione o contrato vigente no MT5.")
-    # heurística: menor vencimento em aberto = mais líquido (confirme no terminal!)
-    escolhido = sorted(candidatos)[0]
-    log.info("Símbolo escolhido: %s (candidatos: %s)", escolhido, candidatos[:6])
-    return escolhido
+def exigir(ok, mensagem):
+    if not ok:
+        raise RuntimeError(mensagem)
 
 
-def exige_conta_demo() -> None:
-    info = mt5.account_info()
-    if info is None:
-        raise RuntimeError("MT5 sem conta logada.")
-    demo = info.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO
-    log.info("Conta #%s | servidor %s | %s | saldo %.2f",
-             info.login, info.server, "DEMO" if demo else "REAL", info.balance)
-    if not demo and not PERMITIR_CONTA_REAL:
-        raise RuntimeError(
-            "CONTA REAL DETECTADA — executor bloqueado por segurança. "
-            "Logue numa conta DEMO no terminal MT5."
-        )
+def conta(mt, anterior=None):
+    info = mt.account_info()
+    exigir(info is not None and info.trade_mode == mt.ACCOUNT_TRADE_MODE_DEMO, "Exige conta DEMO")
+    chave = (info.login, info.server)
+    exigir(anterior is None or chave == anterior, "Conta mudou")
+    return chave
 
 
-def barras_m1(simbolo: str, desde: datetime, ate: datetime) -> pd.DataFrame:
-    rates = mt5.copy_rates_range(simbolo, mt5.TIMEFRAME_M1, desde, ate)
-    if rates is None or len(rates) == 0:
-        return pd.DataFrame()
-    df = pd.DataFrame(rates)
-    df["time"] = pd.to_datetime(df["time"], unit="s")
-    return df.set_index("time")
+def contrato(mt, ativo, nome, agora):
+    exigir(re.fullmatch(ativo + r"[FGHJKMNQUVXZ][0-9]{2}", nome), "Indique contrato explícito")
+    s = mt.symbol_info(nome)
+    exigir(s and s.name == nome and s.trade_mode == mt.SYMBOL_TRADE_MODE_FULL
+           and s.start_time <= agora.timestamp() < s.expiration_time
+           and math.isclose(s.trade_tick_size, CONTRATOS[ativo].tick), "Contrato inválido ou vencido")
+    return s
 
 
-def envia_ordem_stop(simbolo, lado, preco, sl, tp, volume, dry_run):
-    tipo = mt5.ORDER_TYPE_BUY_STOP if lado == "compra" else mt5.ORDER_TYPE_SELL_STOP
-    req = dict(action=mt5.TRADE_ACTION_PENDING, symbol=simbolo, volume=float(volume),
-               type=tipo, price=preco, sl=sl, tp=tp, magic=MAGIC,
-               comment=f"ORB-{lado}", type_time=mt5.ORDER_TIME_DAY,
-               type_filling=mt5.ORDER_FILLING_RETURN)
-    if dry_run:
-        log.info("[DRY-RUN] ordem NÃO enviada: %s", req)
-        return None
-    r = mt5.order_send(req)
-    log.info("Ordem %s: retcode=%s", lado, getattr(r, "retcode", None))
-    return r
+def consultar(registros):
+    exigir(registros is not None, "Estado MT5 desconhecido. Novas entradas bloqueadas")
+    return [r for r in registros if r.magic == MAGIC]
 
 
-def cancela_pendentes(simbolo, dry_run):
-    for o in mt5.orders_get(symbol=simbolo) or []:
-        if o.magic != MAGIC:
-            continue
-        if dry_run:
-            log.info("[DRY-RUN] cancelaria ordem #%s", o.ticket)
-            continue
-        mt5.order_send(dict(action=mt5.TRADE_ACTION_REMOVE, order=o.ticket))
-        log.info("Ordem pendente #%s cancelada", o.ticket)
+def historico(mt, agora, nome):
+    inicio = agora.replace(hour=0, minute=0, second=0, microsecond=0)
+    deals = consultar(mt.history_deals_get(inicio.astimezone(UTC), agora.astimezone(UTC)))
+    pos = consultar(mt.positions_get())
+    pnl = sum(d.profit+d.commission+d.fee+d.swap for d in deals) + sum(p.profit for p in pos)
+    exigir(math.isfinite(pnl), "Resultado inválido")
+    entradas = {d.order: ("compra" if d.type == mt.DEAL_TYPE_BUY else "venda")
+                for d in deals if d.symbol == nome and d.entry in (mt.DEAL_ENTRY_IN, mt.DEAL_ENTRY_INOUT)}
+    return pnl, entradas, pos
 
 
-def zera_posicoes(simbolo, dry_run):
-    for p in mt5.positions_get(symbol=simbolo) or []:
-        if p.magic != MAGIC:
-            continue
-        lado_saida = mt5.ORDER_TYPE_SELL if p.type == mt5.POSITION_TYPE_BUY else mt5.ORDER_TYPE_BUY
-        tick = mt5.symbol_info_tick(simbolo)
-        preco = tick.bid if lado_saida == mt5.ORDER_TYPE_SELL else tick.ask
-        req = dict(action=mt5.TRADE_ACTION_DEAL, symbol=simbolo, volume=p.volume,
-                   type=lado_saida, position=p.ticket, price=preco, magic=MAGIC,
-                   comment="ORB-zeragem", type_filling=mt5.ORDER_FILLING_RETURN)
-        if dry_run:
-            log.info("[DRY-RUN] zeraria posição #%s", p.ticket)
-            continue
-        r = mt5.order_send(req)
-        log.info("Zeragem #%s: retcode=%s", p.ticket, getattr(r, "retcode", None))
+def abertura(mt, nome, agora, params):
+    ini = agora.replace(hour=9, minute=0, second=0, microsecond=0)
+    fim = ini + timedelta(minutes=params.minutos_range)
+    exigir(agora >= fim, "Abertura em formação")
+    raw = mt.copy_rates_range(nome, mt.TIMEFRAME_M1, ini.astimezone(UTC),
+                              (fim-timedelta(seconds=1)).astimezone(UTC))
+    exigir(raw is not None and len(raw) == params.minutos_range, "Faixa incompleta")
+    df = pd.DataFrame(raw)
+    df.index = pd.to_datetime(df.time, unit="s", utc=True).dt.tz_convert(BR).dt.tz_localize(None)
+    exigir(faixa(df, params) and df.index[0] == ini.replace(tzinfo=None)
+           and (df.high >= df.low).all() and (df.low > 0).all(), "Confira o fuso e as barras")
+    return float(df.high.max()), float(df.low.min())
 
 
-def trades_do_robo_hoje(simbolo) -> int:
-    hoje = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    deals = mt5.history_deals_get(hoje, datetime.now()) or []
-    entradas = [d for d in deals if d.magic == MAGIC and d.entry == mt5.DEAL_ENTRY_IN]
-    return len(entradas)
+def reservar(db, chave):
+    with db:
+        return db.execute("INSERT OR IGNORE INTO eventos VALUES (?,?)", (chave, 1)).rowcount == 1
 
 
-def pnl_do_dia() -> float:
-    hoje = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    deals = mt5.history_deals_get(hoje, datetime.now()) or []
-    fechado = sum(d.profit + d.commission + d.swap + d.fee
-                  for d in deals if d.magic == MAGIC)
-    aberto = sum(p.profit for p in mt5.positions_get() or [] if p.magic == MAGIC)
-    return fechado + aberto
+class Sessao:
+    def __init__(self, mt, ativo, nome, demo, db, agora):
+        self.mt, self.ativo, self.nome, self.demo, self.db = mt, ativo, nome, demo, db
+        self.identidade = conta(mt)
+        self.dia = agora.date()
+        self.c, self.p = CONTRATOS[ativo], DEFAULTS[ativo]
+        self.cfg = ParametrosRisco()
+        self.prefixo = repr((self.identidade, self.dia, demo))
+        self.chave = self.prefixo + nome
+        db.execute("CREATE TABLE IF NOT EXISTS eventos(id TEXT PRIMARY KEY, valor REAL NOT NULL)")
+        pnl, _, _ = historico(mt, agora, nome)
+        info = mt.account_info()
+        exigir(info is not None and math.isfinite(info.equity), "Saldo indisponível")
+        conta(mt, self.identidade)
+        with db:
+            db.execute("INSERT OR IGNORE INTO eventos VALUES (?,?)", (self.prefixo, info.equity-pnl))
+        self.capital = self.valor(self.prefixo)
+        exigir(self.capital > 0, "Capital inválido")
 
+    def valor(self, chave):
+        r = self.db.execute("SELECT valor FROM eventos WHERE id=?", (chave,)).fetchone()
+        return r[0] if r else None
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--ativo", choices=["WIN", "WDO"], required=True)
-    p.add_argument("--dry-run", action="store_true",
-                   help="nem na conta demo envia ordens; apenas registra no log")
-    args = p.parse_args()
+    def enviar(self, req):
+        exigir(self.demo and req["symbol"] == self.nome, "Envio bloqueado")
+        conta(self.mt, self.identidade)
+        r = self.mt.order_send(req)
+        exigir(r is not None and r.retcode == self.mt.TRADE_RETCODE_DONE,
+               f"Resposta incerta, rejeitada ou parcial: {getattr(r,'retcode',None)}. Reconciliar")
+        return r
 
-    contrato = CONTRATOS[args.ativo]
-    params = DEFAULTS[args.ativo]
+    def cotacao(self, agora):
+        t = self.mt.symbol_info_tick(self.nome)
+        exigir(t and 0 < t.bid <= t.ask and 0 <= agora.timestamp()-t.time <= 30, "Cotação inválida")
+        return t
 
-    if not mt5.initialize():
-        raise RuntimeError(f"mt5.initialize() falhou: {mt5.last_error()}")
-    try:
-        exige_conta_demo()
-        simbolo = acha_simbolo(args.ativo)
-        mt5.symbol_select(simbolo, True)
+    def mercado(self, compra, volume, preco, **extras):
+        mt = self.mt
+        s = contrato(mt, self.ativo, self.nome, datetime.now(BR))
+        exigir(s.filling_mode & 3, "Sem FOK ou IOC")
+        return self.enviar(dict(action=mt.TRADE_ACTION_DEAL, symbol=self.nome, volume=float(volume),
+                                type=mt.ORDER_TYPE_BUY if compra else mt.ORDER_TYPE_SELL,
+                                price=preco, magic=MAGIC, deviation=5,
+                                type_filling=mt.ORDER_FILLING_FOK if s.filling_mode & 1 else mt.ORDER_FILLING_IOC,
+                                **extras))
 
-        capital_inicio_dia = mt5.account_info().equity
-        limite_perda = capital_inicio_dia * PERDA_MAXIMA_DIA_PCT / 100.0
-        risco_reais = capital_inicio_dia * RISCO_POR_TRADE_PCT / 100.0
-        log.info("Equity: %.2f | risco/trade: R$%.2f | limite dia: R$%.2f | %s",
-                 capital_inicio_dia, risco_reais, limite_perda,
-                 "DRY-RUN" if args.dry_run else "DEMO")
-
-        r_max = r_min = None
-        ordens_postadas = False
-        travado = False
-
-        while True:
-            agora = datetime.now()
-            hora = agora.time()
-
-            if hora >= time(18, 0):
-                log.info("Fim do dia. Encerrando executor.")
-                break
-
-            # circuit breaker
-            if not travado and pnl_do_dia() <= -limite_perda:
-                travado = True
-                log.warning("CIRCUIT BREAKER: perda diária atingida. Cancelando tudo.")
-                cancela_pendentes(simbolo, args.dry_run)
-                zera_posicoes(simbolo, args.dry_run)
-
-            # zeragem day trade
-            if hora >= params.hora_zeragem:
-                cancela_pendentes(simbolo, args.dry_run)
-                zera_posicoes(simbolo, args.dry_run)
-
-            # cancela pendências após janela de entrada
-            elif hora > params.hora_limite_entrada:
-                cancela_pendentes(simbolo, args.dry_run)
-
-            # constrói range e posta ordens de rompimento
-            elif (not travado and not ordens_postadas
-                  and hora >= (datetime.combine(agora.date(), time(9, 0))
-                               + timedelta(minutes=params.minutos_range)).time()):
-                ini = datetime.combine(agora.date(), time(9, 0))
-                df = barras_m1(simbolo, ini, ini + timedelta(minutes=params.minutos_range))
-                if not df.empty:
-                    r_max, r_min = float(df["high"].max()), float(df["low"].min())
-                    tamanho = r_max - r_min
-                    log.info("Range 09:00-%s: min=%.1f max=%.1f (%.1f pts)",
-                             (ini + timedelta(minutes=params.minutos_range)).time(),
-                             r_min, r_max, tamanho)
-                    if params.range_maximo and tamanho > params.range_maximo:
-                        log.info("Range acima do filtro (%.1f) — hoje não opera.",
-                                 params.range_maximo)
-                        travado = True
-                    else:
-                        at = contrato.arredonda_tick
-                        g_c = at(r_max + params.ticks_confirmacao * contrato.tick)
-                        g_v = at(r_min - params.ticks_confirmacao * contrato.tick)
-                        stop_c = min(g_c - r_min, params.stop_maximo or 1e9)
-                        stop_v = min(r_max - g_v, params.stop_maximo or 1e9)
-                        n_c = min(int(risco_reais // (stop_c * contrato.valor_ponto + contrato.custo_rt)), MAX_CONTRATOS)
-                        n_v = min(int(risco_reais // (stop_v * contrato.valor_ponto + contrato.custo_rt)), MAX_CONTRATOS)
-                        if n_c >= 1:
-                            envia_ordem_stop(simbolo, "compra", g_c, at(g_c - stop_c),
-                                             at(g_c + params.r_alvo * stop_c), n_c, args.dry_run)
-                        if n_v >= 1:
-                            envia_ordem_stop(simbolo, "venda", g_v, at(g_v + stop_v),
-                                             at(g_v - params.r_alvo * stop_v), n_v, args.dry_run)
-                        if n_c < 1 and n_v < 1:
-                            log.warning("Risco permitido não comporta 1 contrato. Sem trade.")
-                        ordens_postadas = True
-
-            # respeita máximo de trades do dia
-            if not args.dry_run and trades_do_robo_hoje(simbolo) >= params.max_trades_dia:
-                cancela_pendentes(simbolo, args.dry_run)
-
-            time_mod.sleep(INTERVALO_LOOP_S)
-    finally:
-        mt5.shutdown()
+    def passo(self, agora):
+        mt, nome, p, c = self.mt, self.nome, self.p, self.c
+        conta(mt, self.identidade)
+        pnl, entradas, todas = historico(mt, agora, nome)
+        pos = [v for v in todas if v.symbol == nome]
+        pendentes = consultar(mt.orders_get(symbol=nome))
+        if pnl <= -self.capital*self.cfg.perda_maxima_dia_pct/100:
+            reservar(self.db, self.prefixo+"bloqueio")
+        fim = agora.date() != self.dia or agora.time() >= p.hora_zeragem
+        bloqueio = self.valor(self.prefixo+"bloqueio")
+        # Não arma ordens opostas. Remove pendências legadas antes de avaliar.
+        if self.demo:
+            for o in pendentes:
+                self.enviar(dict(action=mt.TRADE_ACTION_REMOVE, symbol=nome, order=o.ticket))
+            exigir(not consultar(mt.orders_get(symbol=nome)), "Cancelamento não confirmado")
+        if fim or bloqueio:
+            if self.demo:
+                for v in pos:
+                    t = self.cotacao(agora)
+                    compra = v.type == mt.POSITION_TYPE_SELL
+                    self.mercado(compra, v.volume, t.ask if compra else t.bid, position=v.ticket)
+                exigir(not consultar(mt.positions_get(symbol=nome)), "Zeragem não confirmada")
+            return True
+        if pos or pendentes or len(entradas) >= p.max_trades_dia:
+            return False
+        ini = agora.replace(hour=9, minute=0, second=0, microsecond=0)
+        if agora < ini+timedelta(minutes=p.minutos_range) or agora.time() > p.hora_limite_entrada:
+            return False
+        contrato(mt, self.ativo, nome, agora)
+        h, l = abertura(mt, nome, agora, p)
+        if h-l > p.range_maximo:
+            return False
+        t = self.cotacao(agora)
+        if t.last <= 0 or not math.isfinite(t.last):
+            return False
+        if t.last >= h+p.ticks_confirmacao*c.tick:
+            lado, preco, sinal, extremo = "compra", t.ask, 1, l
+        elif t.last <= l-p.ticks_confirmacao*c.tick:
+            lado, preco, sinal, extremo = "venda", t.bid, -1, h
+        else:
+            return False
+        usados = set(entradas.values())
+        usados.update(k for k in ("compra","venda") if self.valor(self.chave+k))
+        if not permite(lado, usados, p):
+            return False
+        dist = min(p.stop_maximo, (preco-extremo)*sinal)
+        n = GestorRisco(self.capital+pnl, self.cfg, c).dimensiona(dist)
+        if not n:
+            return False
+        exigir(not consultar(mt.positions_get(symbol=nome)), "Posição em aberto")
+        # Prevenir interferência com posições manuais em contas de compensação.
+        livres = mt.positions_get(symbol=nome)
+        ordens = mt.orders_get(symbol=nome)
+        exigir(livres is not None and not livres and ordens is not None and not ordens, "Símbolo ocupado")
+        if not reservar(self.db, self.chave+lado):
+            return False
+        log.info("%s %s %s x %d", "DEMO" if self.demo else "OBS", nome, lado, n)
+        if self.demo:
+            # Um envio incerto deixa a intenção gravada. Não repetir às cegas.
+            self.mercado(sinal==1, n, preco, sl=c.arredonda_tick(preco-sinal*dist),
+                         tp=c.arredonda_tick(preco+sinal*dist*p.r_alvo))
+            atual = consultar(mt.positions_get(symbol=nome))
+            exigir(len(atual)==1 and atual[0].volume==n and atual[0].sl and atual[0].tp,
+                   "Entrada não reconciliada")
+        return False
 
 
 if __name__ == "__main__":
-    main()
+    import MetaTrader5 as mt
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ativo", required=True, choices=CONTRATOS)
+    parser.add_argument("--simbolo", required=True)
+    modo = parser.add_mutually_exclusive_group()
+    modo.add_argument("--demo", action="store_true")
+    modo.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, handlers=[logging.StreamHandler(),
+                        logging.FileHandler("executor_mt5.log", encoding="utf-8")])
+    pasta = Path(__file__).resolve().parent/".estado"
+    pasta.mkdir(exist_ok=True)
+    exigir(mt.initialize(), "Falha ao iniciar MT5")
+    try:
+        conta(mt)
+        exigir(mt.symbol_select(args.simbolo, True), "Símbolo indisponível")
+        contrato(mt, args.ativo, args.simbolo, datetime.now(BR))
+        with sqlite3.connect(pasta/"demo.sqlite") as db:
+            sessao = Sessao(mt, args.ativo, args.simbolo, args.demo, db, datetime.now(BR))
+            while not sessao.passo(datetime.now(BR)):
+                time.sleep(1)
+    except Exception:
+        log.exception("BLOQUEADO. Verifique imediatamente posições e ordens no terminal DEMO.")
+        raise
+    finally:
+        mt.shutdown()

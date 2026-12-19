@@ -37,7 +37,12 @@ def main():
 
     metricas_por_ativo = {}
     for codigo, contrato in CONTRATOS.items():
+        if not usando_sintetico and not csvs[codigo]:
+            continue
         if csvs[codigo]:
+            if codigo == "WIN":
+                from robo.reserva import proteger
+                proteger(csvs[codigo])
             df = carrega_csv(csvs[codigo])
             origem = f"dados reais ({csvs[codigo]})"
         else:
@@ -54,7 +59,7 @@ def main():
         )
         res = backtest_orb(df, contrato, DEFAULTS[codigo], risco)
         m = calcula_metricas(res)
-        metricas_por_ativo[codigo] = m
+        metricas_por_ativo[codigo + (" (sintético)" if usando_sintetico else " (CSV)")] = m
 
         print(f"\n===== {codigo} — {contrato.nome} =====")
         print(f"Origem dos dados: {origem}")

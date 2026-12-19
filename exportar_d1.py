@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 try:
     import MetaTrader5 as mt5
@@ -37,7 +37,7 @@ def main() -> int:
         if not mt5.symbol_select(args.simbolo, True):
             print(f"[{args.simbolo}] não encontrado no Market Watch.")
             return 1
-        rates = mt5.copy_rates_range(args.simbolo, mt5.TIMEFRAME_D1, datetime.fromisoformat(args.desde), datetime.now())
+        rates = mt5.copy_rates_range(args.simbolo, mt5.TIMEFRAME_D1, datetime.fromisoformat(args.desde).replace(tzinfo=timezone.utc), datetime.now(timezone.utc))
         if rates is None or len(rates) == 0:
             print(f"[{args.simbolo}] sem barras D1 no período (abra um gráfico D1 no MT5 para forçar o download).")
             return 1
@@ -45,7 +45,9 @@ def main() -> int:
         df["datetime"] = pd.to_datetime(df["time"], unit="s").dt.normalize()
         df = df.rename(columns={"tick_volume": "volume"})[["datetime", "open", "high", "low", "close", "volume"]]
         os.makedirs(os.path.dirname(args.saida) or ".", exist_ok=True)
-        df.to_csv(args.saida, index=False)
+        from exportar_dados import acumular
+        df["simbolo"] = args.simbolo
+        acumular(df, args.saida, args.simbolo)
         print(f"[{args.simbolo}] {len(df)} barras D1 de {df['datetime'].min().date()} a {df['datetime'].max().date()} -> {args.saida}")
         return 0
     finally:

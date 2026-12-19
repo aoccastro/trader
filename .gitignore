@@ -12,3 +12,7 @@ resultados_reais/
 __pycache__/
 *.pyc
 .venv/
+
+.estado/
+.env
+.env.*

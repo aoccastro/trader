@@ -17,7 +17,7 @@ from .contratos import Contrato
 class ParametrosRisco:
     risco_por_trade_pct: float = 1.0    # % do capital arriscado por operação
     perda_maxima_dia_pct: float = 3.0   # % do capital; atingiu, para o dia
-    max_contratos: int = 10             # trava de segurança absoluta
+    max_contratos: int = 5             # trava de segurança absoluta
 
 
 class GestorRisco:
@@ -42,7 +42,8 @@ class GestorRisco:
         if stop_pontos <= 0:
             return 0
         risco_reais = self.capital * self.params.risco_por_trade_pct / 100.0
-        risco_por_contrato = stop_pontos * self.contrato.valor_ponto + self.contrato.custo_rt
+        risco_por_contrato = (stop_pontos * self.contrato.valor_ponto + self.contrato.custo_rt
+                              + self.contrato.valor_tick * self.contrato.slippage_ticks)
         n = int(risco_reais // risco_por_contrato)
         return max(0, min(n, self.params.max_contratos))
 

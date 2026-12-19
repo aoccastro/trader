@@ -1,4 +1,8 @@
-# Robô de Trade — Minicontratos B3 (WIN e WDO)
+# Laboratório B3 | ações, ETF e minicontratos
+
+[Day trade em PETR4, VALE3, ITUB4 e BOVA11](ACOES.md) inclui comparação de risco e custos em M5. Somente simulação. Leia a [instalação atualizada](INSTALACAO_MT5.md) antes de usar o MT5. Scripts antigos precisam informar o contrato completo. A conta real permanece bloqueada. Documentos históricos de pesquisa descrevem a versão utilizada em cada estudo.
+
+## ORB em futuros
 
 Robô em Python para a estratégia de **Rompimento de Abertura (ORB)** em
 mini-índice (WIN) e mini-dólar (WDO), no modo **laboratório**: backtest com

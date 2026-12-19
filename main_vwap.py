@@ -39,7 +39,12 @@ def main():
                  "(flag --liberar-holdout).")
 
     contrato = CONTRATOS["WIN"]
+    from robo.reserva import proteger, registrar
+    liberar = getattr(args, "liberar_holdout", False)
+    proteger(args.csv, liberar)
     df = carrega_csv(args.csv)
+    if liberar:
+        registrar(args.csv, False)
 
     dias = sorted(set(df.index.date))
     meio = dias[len(dias) // 2]

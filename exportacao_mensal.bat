@@ -22,6 +22,8 @@ if errorlevel 1 (
 )
 
 python exportar_dados.py --simbolo WIN$ --dias 60 >> exportacao.log 2>&1
+if errorlevel 1 exit /b 1
 python exportar_dados.py --simbolo WDO$ --dias 60 >> exportacao.log 2>&1
+if errorlevel 1 exit /b 1
 
 echo Exportacao concluida em %date% %time% >> exportacao.log

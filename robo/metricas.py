@@ -11,11 +11,18 @@ import pandas as pd
 from .backtest import Resultado
 
 
+def operacoes(res):
+    # Há no máximo uma entrada por ativo e instante. Preservar pernas no CSV.
+    pernas = pd.DataFrame([vars(t) for t in res.trades])
+    return pernas.groupby(["data", "hora_entrada", "lado"], sort=False, as_index=False).agg(
+        pnl_reais=("pnl_reais", "sum"), motivo_saida=("motivo_saida", "last"))
+
+
 def calcula_metricas(res: Resultado) -> dict:
     if not res.trades:
         return {"trades": 0}
 
-    df = pd.DataFrame([t.__dict__ for t in res.trades])
+    df = operacoes(res)
     pnl = df["pnl_reais"]
     ganhos = pnl[pnl > 0]
     perdas = pnl[pnl <= 0]
@@ -23,7 +30,7 @@ def calcula_metricas(res: Resultado) -> dict:
     # Drawdown sobre o capital após CADA trade, não só no fechamento do dia:
     # capta o fundo intraday que a curva diária esconde.
     equity = pd.concat(
-        [pd.Series([res.capital_inicial]), res.capital_inicial + pnl.cumsum()],
+        [pd.Series([res.capital_inicial]), res.capital_inicial + pd.Series([t.pnl_reais for t in res.trades]).cumsum()],
         ignore_index=True,
     )
     pico = equity.cummax()
@@ -55,4 +62,7 @@ def calcula_metricas(res: Resultado) -> dict:
 
 
 def trades_para_csv(res: Resultado, caminho: str) -> None:
-    pd.DataFrame([t.__dict__ for t in res.trades]).to_csv(caminho, index=False)
+    df = pd.DataFrame([vars(t) for t in res.trades])
+    if not df.empty:
+        df["operacao"] = df.groupby(["data","hora_entrada","lado"], sort=False).ngroup()+1
+    df.to_csv(caminho, index=False)

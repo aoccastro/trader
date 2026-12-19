@@ -123,7 +123,12 @@ def main():
     if "holdout" in args.csv.lower():
         sys.exit("BLOQUEADO: holdout é proibido no Estágio A.")
 
+    from robo.reserva import proteger, registrar
+    liberar = getattr(args, "liberar_holdout", False)
+    proteger(args.csv, liberar)
     df = carrega_csv(args.csv)
+    if liberar:
+        registrar(args.csv, False)
     t = analisa(df)
     dias = sorted(t["dia"].unique())
     meio = dias[len(dias) // 2]

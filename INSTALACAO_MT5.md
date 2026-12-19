@@ -15,10 +15,12 @@
 
 4. **Adicione os símbolos** no Market Watch do MT5: o contrato vigente de
    WIN (ex.: WINV26) e WDO (ex.: WDOU26). Símbolos variam por corretora.
+Substitua CONTRATO pelo ticker vigente completo, verificado na conta demo.
+
 5. **Primeiro rode em dry-run** (nem na demo envia ordem — só loga o que faria):
 
    ```powershell
-   python executor_mt5.py --ativo WIN --dry-run
+   python executor_mt5.py --ativo WIN --simbolo CONTRATO --dry-run
    ```
 
    Acompanhe o `executor_mt5.log` durante um pregão inteiro. Conferiu que os
@@ -26,30 +28,15 @@
 6. **Simulação de verdade na conta demo**:
 
    ```powershell
-   python executor_mt5.py --ativo WIN
+   python executor_mt5.py --ativo WIN --simbolo CONTRATO --demo
    ```
 
-   O executor se recusa a rodar em conta real (`PERMITIR_CONTA_REAL = False`).
+   O executor se recusa a rodar em conta real em todas as modalidades.
 
-## O que o executor faz
+## Operação simulada
 
-| Horário | Ação |
-|---|---|
-| 09:00–09:15 | constrói o range de abertura (barras M1) |
-| 09:15 | posta ordens stop de rompimento (compra/venda) com SL/TP anexados |
-| até 12:00 | janela de entrada; máx. 2 trades/dia; filtro de range gigante |
-| 12:00 | cancela ordens pendentes não executadas |
-| 17:30 | zera qualquer posição aberta (day trade, nunca carrega posição) |
-| sempre | circuit breaker de perda diária (3% do equity) — cancela tudo e para |
+Use um terminal exclusivo e uma instância por ativo. A faixa é de 09h00 até 09h14 inclusive. Até 12h o programa observa o último preço a cada segundo e envia a mercado somente na demo explícita, no máximo uma intenção por direção. Rejeições também consomem a intenção por segurança. O terminal deve aceitar FOK ou IOC e o símbolo deve informar validade e tick. Liquidez e rolagem precisam ser verificadas pelo operador.
 
-## Checklist antes de sequer pensar em conta real
+A partir de 17h30 tenta encerrar as posições do robô. O limite diário agrega o Magic do robô na mesma conta. Cada instância cuida somente do seu símbolo. Se a conexão cair ou surgir resposta incerta, a instância encerra com erro. Confira imediatamente posições e ordens diretamente no terminal. Não há garantia de zeragem com terminal indisponível. Não apague .estado durante a sessão.
 
-- [ ] Backtest com dados reais aprovado (≥100 trades, fator de lucro >1,3 após custos)
-- [ ] ≥3 meses de conta demo com o executor rodando TODO pregão
-- [ ] Resultado da demo compatível com o backtest (se divergir muito, investigue)
-- [ ] Diário de bordo: cada dia registrado, cada incidente técnico anotado
-- [ ] Plano de contingência testado: queda de internet, travamento do MT5, feriados
-- [ ] Só então, decisão consciente de editar PERMITIR_CONTA_REAL — com 1 contrato
-
-> Material educacional; não é recomendação de investimento. Automatizar não
-> cria edge — só executa, sem emoção, o edge que você provou ter (ou não ter).
+Compare o log com o replay antes de agendar. Uma amostragem por segundo pode perder movimentos que aparecem no OHLC de um minuto. O ensaio sem envio apenas registra sinais, sem simular o ciclo financeiro da posição. Esta versão requer validação no ambiente da corretora.

@@ -86,6 +86,10 @@ def dias_validos(df_m1: pd.DataFrame, min_barras: int) -> tuple[pd.DataFrame, li
     descartados: list[tuple[date, str]] = []
     manter = []
     for dia, d in df_m1.groupby(df_m1.index.date):
+        if (d.index.has_duplicates or d.index[0].time() > time(9, 0)
+                or d.index[-1].time() < time(17, 30)):
+            descartados.append((dia, "cobertura insuficiente ou duplicatas"))
+            continue
         if len(d) < min_barras:
             descartados.append((dia, f"{len(d)} barras (< {min_barras})"))
             continue
@@ -388,7 +392,8 @@ def contribuicao_saidas(res: Resultado) -> dict[str, dict]:
 
 def maior_sequencia_perdas(res: Resultado) -> int:
     seq = maior = 0
-    for t in res.trades:
-        seq = seq + 1 if t.pnl_reais < 0 else 0
+    from .metricas import operacoes
+    for pnl in operacoes(res).pnl_reais if res.trades else []:
+        seq = seq + 1 if pnl < 0 else 0
         maior = max(maior, seq)
     return maior

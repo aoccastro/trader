@@ -21,7 +21,7 @@ from datetime import time
 import pandas as pd
 
 from .contratos import Contrato
-from .estrategia import ParametrosORB
+from .estrategia import ParametrosORB, faixa, permite
 from .risco import GestorRisco
 
 
@@ -78,9 +78,12 @@ def backtest_orb(
 
     for dia, df_dia in df.groupby(df.index.date):
         risco.novo_dia()
-        abertura = df_dia.index[0]
+        abertura = pd.Timestamp(dia) + pd.Timedelta(hours=9)
+        fim_sessao = pd.Timestamp.combine(dia, params.hora_zeragem)
+        if not faixa(df_dia, params) or not pd.date_range(abertura, fim_sessao, freq="min").isin(df_dia.index).all():
+            continue
         fim_range = abertura + pd.Timedelta(minutes=params.minutos_range)
-        df_range = df_dia[df_dia.index < fim_range]
+        df_range = df_dia[(df_dia.index >= abertura) & (df_dia.index < fim_range)]
         df_oper = df_dia[df_dia.index >= fim_range]
         if len(df_range) == 0 or len(df_oper) == 0:
             continue
@@ -97,7 +100,7 @@ def backtest_orb(
         gatilho_venda = contrato.arredonda_tick(r_min - params.ticks_confirmacao * contrato.tick)
 
         posicao = None   # dict(lado, entrada, stop, alvo, contratos, hora)
-        trades_dia = 0
+        usados = set()
 
         for ts, barra in df_oper.iterrows():
             o = float(barra["open"])
@@ -134,14 +137,14 @@ def backtest_orb(
                 continue
 
             # ----- novas entradas -----
-            if trades_dia >= params.max_trades_dia or hora > params.hora_limite_entrada:
+            if len(usados) >= params.max_trades_dia or hora > params.hora_limite_entrada:
                 continue
 
             lado = None
-            if h >= gatilho_compra:
+            if permite("compra", usados, params) and h >= gatilho_compra:
                 # gap acima do gatilho: ordem stop preenche no open, não no gatilho
                 lado, entrada = "compra", max(o, gatilho_compra) + slip
-            elif l <= gatilho_venda:
+            elif permite("venda", usados, params) and l <= gatilho_venda:
                 lado, entrada = "venda", min(o, gatilho_venda) - slip
 
             if lado is None:
@@ -165,7 +168,7 @@ def backtest_orb(
 
             posicao = dict(lado=lado, entrada=entrada, stop=stop, alvo=alvo,
                            contratos=n, hora=hora)
-            trades_dia += 1
+            usados.add(lado)
 
             # barra de entrada: se tocar o stop após o preenchimento, conta o
             # STOP — nunca o alvo na mesma barra (pior caso)

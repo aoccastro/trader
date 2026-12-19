@@ -13,7 +13,12 @@
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/main.py",
-      "args": ["--csv-win", "dados/win_1min.csv", "--csv-wdo", "dados/wdo_1min.csv"],
+      "args": [
+        "--csv-win",
+        "dados/win_1min.csv",
+        "--csv-wdo",
+        "dados/wdo_1min.csv"
+      ],
       "console": "integratedTerminal"
     },
     {
@@ -21,7 +26,13 @@
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/executor_mt5.py",
-      "args": ["--ativo", "WIN", "--dry-run"],
+      "args": [
+        "--ativo",
+        "WIN",
+        "--simbolo",
+        "${input:contrato}",
+        "--dry-run"
+      ],
       "console": "integratedTerminal"
     },
     {
@@ -29,7 +40,13 @@
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/executor_mt5.py",
-      "args": ["--ativo", "WDO", "--dry-run"],
+      "args": [
+        "--ativo",
+        "WDO",
+        "--simbolo",
+        "${input:contrato}",
+        "--dry-run"
+      ],
       "console": "integratedTerminal"
     },
     {
@@ -37,7 +54,13 @@
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/executor_mt5.py",
-      "args": ["--ativo", "WIN"],
+      "args": [
+        "--ativo",
+        "WIN",
+        "--simbolo",
+        "${input:contrato}",
+        "--demo"
+      ],
       "console": "integratedTerminal"
     },
     {
@@ -45,8 +68,21 @@
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/executor_mt5.py",
-      "args": ["--ativo", "WDO"],
+      "args": [
+        "--ativo",
+        "WDO",
+        "--simbolo",
+        "${input:contrato}",
+        "--demo"
+      ],
       "console": "integratedTerminal"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "contrato",
+      "type": "promptString",
+      "description": "Contrato exato vigente da conta demo (inclua o prefixo)"
     }
   ]
 }

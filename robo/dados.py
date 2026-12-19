@@ -35,7 +35,14 @@ def carrega_csv(caminho: str) -> pd.DataFrame:
     if faltando:
         raise ValueError(f"Colunas ausentes no CSV: {faltando}")
     df = df.between_time(ABERTURA, FECHAMENTO)
-    return df[COLUNAS]
+    if df.empty or df.index.has_duplicates or df.index.tz is not None:
+        raise ValueError("CSV vazio, horários duplicados ou fuso não convertido")
+    df = df[COLUNAS].apply(pd.to_numeric, errors="raise")
+    if (not np.isfinite(df.values).all() or (df.low <= 0).any() or (df.volume < 0).any()
+            or (df.low > df[["open","close"]].min(axis=1)).any()
+            or (df.high < df[["open","close"]].max(axis=1)).any()):
+        raise ValueError("OHLCV inválido")
+    return df
 
 
 def gera_sintetico(

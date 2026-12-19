@@ -39,3 +39,16 @@ DEFAULTS = {
     "WIN": ParametrosORB(minutos_range=15, r_alvo=1.5, stop_maximo=250.0, range_maximo=800.0),
     "WDO": ParametrosORB(minutos_range=15, r_alvo=1.5, stop_maximo=8.0, range_maximo=25.0),
 }
+
+
+def faixa(df, params):
+    """Exige a janela fechada completa, em Brasília."""
+    import pandas as pd
+    if df.empty or df.index.has_duplicates:
+        return False
+    inicio = df.index[0].normalize() + pd.Timedelta(hours=9)
+    return pd.date_range(inicio, periods=params.minutos_range, freq="min").isin(df.index).all()
+
+
+def permite(lado, usados, params):
+    return lado not in usados and len(usados) < params.max_trades_dia

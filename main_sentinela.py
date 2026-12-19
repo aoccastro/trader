@@ -64,13 +64,18 @@ def verificar_bloqueios(caminho: str, df: pd.DataFrame, liberar_holdout: bool = 
                         "após aprovação no bloco virgem, com autorização escrita do dono (flag --liberar-holdout).")
     datas = sorted(set(df.index.date))
     novos = [d for d in datas if d >= INICIO_BLOCO_VIRGEM]
+    if not novos and any(date(2026,7,1) <= d < INICIO_BLOCO_VIRGEM for d in datas) and not liberar_holdout:
+        raise Bloqueado("Datas de holdout protegidas")
     if novos:
+        from robo.estrategia_sentinela import dias_validos
+        df, _ = dias_validos(df, ParametrosSentinela().min_barras_dia)
+        novos = sorted(set(d for d in df.index.date if d >= INICIO_BLOCO_VIRGEM))
         if not bloco_virgem:
             raise Bloqueado(f"BLOQUEADO: a série contém {len(novos)} pregão(ões) do bloco virgem (>= {INICIO_BLOCO_VIRGEM}). "
                             "Ele é o único juiz de aprovação e só pode ser lido UMA vez, com >= "
                             f"{MIN_PREGOES_BLOCO_VIRGEM} pregões e a flag --bloco-virgem.")
         if len(novos) < MIN_PREGOES_BLOCO_VIRGEM:
-            prev = data_prevista_bloco(len(novos), novos[-1])
+            prev = data_prevista_bloco(len(novos), novos[-1] if novos else None)
             raise Bloqueado(f"BLOQUEADO: o bloco virgem tem {len(novos)} pregão(ões) (>= {INICIO_BLOCO_VIRGEM}); "
                             f"precisa de {MIN_PREGOES_BLOCO_VIRGEM}. Previsão para completar: {prev} "
                             "(dias úteis, sem feriados). Exporte de novo e volte nessa data.")
@@ -136,6 +141,8 @@ def main(argv=None) -> int:
     p.add_argument("--saida", default="resultados")
     args = p.parse_args(argv)
 
+    from robo.reserva import proteger, registrar
+    proteger(args.csv, args.liberar_holdout, args.bloco_virgem)
     df = carrega_csv(args.csv)
     df, notas = verificar_bloqueios(args.csv, df, args.liberar_holdout, args.bloco_virgem)
     d1 = None
@@ -147,6 +154,8 @@ def main(argv=None) -> int:
         except FileNotFoundError:
             notas.append(f"D1 {args.d1} não encontrado: sem aquecimento — os 20 primeiros pregões ficam sem sinal")
 
+    if args.liberar_holdout or args.bloco_virgem:
+        registrar(args.csv, args.bloco_virgem)
     dias = sorted(set(df.index.date))
     meio = dias[len(dias) // 2]
     fatias = {"período todo": df, f"1ª metade (até {meio})": df[df.index.date < meio],
